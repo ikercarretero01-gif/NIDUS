@@ -5,6 +5,7 @@ import type {
   Task,
   Project,
   ProjectGoal,
+  ProjectNote,
   RecurrenceRule,
   CompletionRecord,
 } from '@/types';
@@ -134,6 +135,37 @@ export function dbToGoal(row: any): ProjectGoal {
   };
 }
 
+export function noteToDb(n: ProjectNote) {
+  return {
+    id: n.id,
+    user_id: n.userId || getActiveUserId(),
+    project_id: n.projectId,
+    title: n.title,
+    content: n.content || '',
+    source_type: n.sourceType || 'note',
+    file_name: n.fileName || null,
+    is_pinned: Boolean(n.isPinned),
+    created_at: n.createdAt,
+    updated_at: n.updatedAt,
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function dbToNote(row: any): ProjectNote {
+  return {
+    id: row.id,
+    userId: row.user_id || getActiveUserId(),
+    projectId: row.project_id,
+    title: row.title,
+    content: row.content || '',
+    sourceType: row.source_type === 'markdown' ? 'markdown' : 'note',
+    fileName: row.file_name || undefined,
+    isPinned: Boolean(row.is_pinned),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 export function recurrenceRuleToDb(r: RecurrenceRule) {
   return {
     id: r.id,
@@ -251,6 +283,25 @@ export async function deleteGoalFromCloud(id: string) {
   }
 }
 
+export async function saveNoteToCloud(note: ProjectNote) {
+  if (!supabase) return;
+  try {
+    await supabase.from('project_notes').upsert(noteToDb(note));
+  } catch (err) {
+    console.error('Error al guardar nota de proyecto en Supabase:', err);
+  }
+}
+
+export async function deleteNoteFromCloud(id: string) {
+  if (!supabase) return;
+  try {
+    const currentUserId = getActiveUserId();
+    await supabase.from('project_notes').delete().eq('id', id).eq('user_id', currentUserId);
+  } catch (err) {
+    console.error('Error al eliminar nota de proyecto en Supabase:', err);
+  }
+}
+
 export async function saveRecurrenceRuleToCloud(rule: RecurrenceRule) {
   if (!supabase) return;
   try {
@@ -304,6 +355,7 @@ export async function pushLocalDataToCloud() {
   const currentTasks = useTaskStore.getState().tasks;
   const currentProjects = useProjectStore.getState().projects;
   const currentGoals = useProjectStore.getState().goals;
+  const currentNotes = useProjectStore.getState().notes || [];
   const currentRules = useRecurrenceStore.getState().rules;
   const currentCompletions = useRecurrenceStore.getState().completions;
 
@@ -312,6 +364,14 @@ export async function pushLocalDataToCloud() {
   }
   if (currentGoals.length > 0) {
     await supabase.from('project_goals').upsert(currentGoals.map(goalToDb));
+  }
+  if (currentNotes.length > 0) {
+    const { error: errNotesUpsert } = await supabase
+      .from('project_notes')
+      .upsert(currentNotes.map(noteToDb));
+    if (errNotesUpsert) {
+      console.warn('No se pudieron sincronizar project_notes en Supabase (¿falta ejecutar schema.sql?):', errNotesUpsert.message);
+    }
   }
   if (currentTasks.length > 0) {
     await supabase.from('tasks').upsert(currentTasks.map(taskToDb));
@@ -376,6 +436,19 @@ export async function syncAllFromCloud(): Promise<boolean> {
       useProjectStore.setState({
         goals: dbGoals.map(dbToGoal),
       });
+    }
+
+    // Sincronización resiliente para project_notes (no bloquea el resto si la tabla aún no existe en Supabase)
+    const { data: dbNotes, error: errNotes } = await supabase
+      .from('project_notes')
+      .select('*')
+      .eq('user_id', currentUserId);
+    if (!errNotes && dbNotes) {
+      useProjectStore.setState({
+        notes: dbNotes.map(dbToNote),
+      });
+    } else if (errNotes) {
+      console.warn('Tabla project_notes aún no disponible en Supabase; usando almacenamiento local para notas.');
     }
 
     if (dbTasks) {
@@ -497,6 +570,35 @@ export function initRealtimeSubscription() {
         } else if (eventType === 'DELETE') {
           useProjectStore.setState((state) => ({
             goals: (state.goals || []).filter((g) => g.id !== (oldRow as { id?: string })?.id),
+          }));
+        }
+      }
+    )
+    // Notas y Documentos de Proyectos
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'project_notes',
+        filter: `user_id=eq.${currentUserId}`,
+      },
+      (payload) => {
+        const { eventType, new: newRow, old: oldRow } = payload;
+        if (eventType === 'INSERT' || eventType === 'UPDATE') {
+          const note = dbToNote(newRow);
+          useProjectStore.setState((state) => {
+            const exists = (state.notes || []).some((n) => n.id === note.id);
+            if (exists) {
+              return {
+                notes: (state.notes || []).map((n) => (n.id === note.id ? note : n)),
+              };
+            }
+            return { notes: [...(state.notes || []), note] };
+          });
+        } else if (eventType === 'DELETE') {
+          useProjectStore.setState((state) => ({
+            notes: (state.notes || []).filter((n) => n.id !== (oldRow as { id?: string })?.id),
           }));
         }
       }

@@ -34,6 +34,21 @@ export interface ProjectGoal {
   updatedAt: string;
 }
 
+export type ProjectNoteSource = 'note' | 'markdown';
+
+export interface ProjectNote {
+  id: string;
+  userId?: string;
+  projectId: string;
+  title: string;
+  content: string;
+  sourceType?: ProjectNoteSource;
+  fileName?: string;
+  isPinned?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   userId?: string;

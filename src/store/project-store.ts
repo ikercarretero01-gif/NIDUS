@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Project, ProjectGoal } from '@/types';
+import type { Project, ProjectGoal, ProjectNote } from '@/types';
 import { generateId } from '@/lib/recurrence-engine';
 import { DEFAULT_USER_ID } from '@/lib/constants';
 import {
@@ -10,6 +10,8 @@ import {
   deleteProjectFromCloud,
   saveGoalToCloud,
   deleteGoalFromCloud,
+  saveNoteToCloud,
+  deleteNoteFromCloud,
 } from '@/lib/sync-engine';
 
 export const PROJECT_COLORS = [
@@ -96,6 +98,7 @@ const DEFAULT_GOALS: ProjectGoal[] = [
 interface ProjectState {
   projects: Project[];
   goals: ProjectGoal[];
+  notes: ProjectNote[];
   addProject: (projectData: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>) => Project;
   updateProject: (id: string, updates: Partial<Project>) => void;
   deleteProject: (id: string) => void;
@@ -107,6 +110,12 @@ interface ProjectState {
   deleteGoal: (id: string) => void;
   getGoalsByProjectId: (projectId: string) => ProjectGoal[];
   getGoalById: (id?: string) => ProjectGoal | undefined;
+
+  // Notas y Documentos .md del Proyecto
+  addNote: (noteData: Omit<ProjectNote, 'id' | 'createdAt' | 'updatedAt'>) => ProjectNote;
+  updateNote: (id: string, updates: Partial<ProjectNote>) => void;
+  deleteNote: (id: string) => void;
+  getNotesByProjectId: (projectId: string) => ProjectNote[];
 }
 
 export const useProjectStore = create<ProjectState>()(
@@ -114,6 +123,7 @@ export const useProjectStore = create<ProjectState>()(
     (set, get) => ({
       projects: DEFAULT_PROJECTS,
       goals: DEFAULT_GOALS,
+      notes: [],
 
       addProject: (data) => {
         const now = new Date().toISOString();
@@ -150,7 +160,8 @@ export const useProjectStore = create<ProjectState>()(
       deleteProject: (id) => {
         set((state) => ({
           projects: state.projects.filter((p) => p.id !== id),
-          goals: state.goals.filter((g) => g.projectId !== id),
+          goals: (state.goals || []).filter((g) => g.projectId !== id),
+          notes: (state.notes || []).filter((n) => n.projectId !== id),
         }));
         deleteProjectFromCloud(id);
       },
@@ -206,6 +217,51 @@ export const useProjectStore = create<ProjectState>()(
       getGoalById: (id) => {
         if (!id) return undefined;
         return (get().goals || []).find((g) => g.id === id);
+      },
+
+      addNote: (data) => {
+        const now = new Date().toISOString();
+        const newNote: ProjectNote = {
+          ...data,
+          id: generateId(),
+          userId: DEFAULT_USER_ID,
+          sourceType: data.sourceType || 'note',
+          isPinned: Boolean(data.isPinned),
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((state) => ({
+          notes: [...(state.notes || []), newNote],
+        }));
+        saveNoteToCloud(newNote);
+        return newNote;
+      },
+
+      updateNote: (id, updates) => {
+        let updatedNote: ProjectNote | undefined;
+        set((state) => ({
+          notes: (state.notes || []).map((n) => {
+            if (n.id === id) {
+              updatedNote = { ...n, ...updates, updatedAt: new Date().toISOString() };
+              return updatedNote;
+            }
+            return n;
+          }),
+        }));
+        if (updatedNote) {
+          saveNoteToCloud(updatedNote);
+        }
+      },
+
+      deleteNote: (id) => {
+        set((state) => ({
+          notes: (state.notes || []).filter((n) => n.id !== id),
+        }));
+        deleteNoteFromCloud(id);
+      },
+
+      getNotesByProjectId: (projectId) => {
+        return (get().notes || []).filter((n) => n.projectId === projectId);
       },
     }),
     {

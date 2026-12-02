@@ -5,6 +5,7 @@ import { Download, Upload, Moon, Sun, Trash2, Lock, ShieldCheck, Cloud, RefreshC
 import { Header } from '@/components/layout/header';
 import { useUIStore } from '@/store/ui-store';
 import { useTaskStore } from '@/store/task-store';
+import { useProjectStore } from '@/store/project-store';
 import { useRecurrenceStore } from '@/store/recurrence-store';
 import { useAuthStore } from '@/store/auth-store';
 import { useSync } from '@/components/sync-provider';
@@ -14,6 +15,9 @@ export default function SettingsPage() {
   const theme = useUIStore((s) => s.theme);
   const toggleTheme = useUIStore((s) => s.toggleTheme);
   const tasks = useTaskStore((s) => s.tasks);
+  const projects = useProjectStore((s) => s.projects);
+  const goals = useProjectStore((s) => s.goals || []);
+  const notes = useProjectStore((s) => s.notes || []);
   const rules = useRecurrenceStore((s) => s.rules);
   const completions = useRecurrenceStore((s) => s.completions);
   const lock = useAuthStore((s) => s.lock);
@@ -39,9 +43,12 @@ export default function SettingsPage() {
 
   const handleExport = () => {
     const data = {
-      version: '1.0',
+      version: '1.1',
       exportedAt: new Date().toISOString(),
       tasks,
+      projects,
+      goals,
+      notes,
       rules,
       completions,
     };
@@ -68,6 +75,13 @@ export default function SettingsPage() {
         const data = JSON.parse(text);
         if (data.tasks) {
           useTaskStore.setState({ tasks: data.tasks });
+        }
+        if (data.projects || data.goals || data.notes) {
+          useProjectStore.setState((prev) => ({
+            projects: data.projects || prev.projects,
+            goals: data.goals || prev.goals,
+            notes: data.notes || prev.notes,
+          }));
         }
         if (data.rules) {
           useRecurrenceStore.setState({

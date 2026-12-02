@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { format } from 'date-fns';
+import { es } from 'date-fns/locale';
 import {
   FolderKanban,
   Plus,
@@ -16,14 +17,26 @@ import {
   Sparkles,
   Send,
   ChevronRight,
+  StickyNote,
+  FileText,
+  FileCode2,
+  Pin,
+  Upload,
 } from 'lucide-react';
 import { Header } from '@/components/layout/header';
 import { TaskItem } from '@/components/tasks/task-item';
 import { TaskForm } from '@/components/tasks/task-form';
+import { ProjectNotesModal } from '@/components/projects/project-notes-modal';
 import { useProjectStore, PROJECT_COLORS } from '@/store/project-store';
 import { useTaskStore } from '@/store/task-store';
 import { cn } from '@/lib/cn';
-import type { Project, ProjectGoal, ProjectGoalStatus, Task, Priority } from '@/types';
+import {
+  MAX_MARKDOWN_FILE_BYTES,
+  deriveTitleFromFileName,
+  getNotePreviewSnippet,
+  isSupportedMarkdownFile,
+} from '@/lib/project-notes-utils';
+import type { Project, ProjectGoal, ProjectGoalStatus, ProjectNote, Task, Priority } from '@/types';
 
 export default function ProjectsPage() {
   const projects = useProjectStore((s) => s.projects);
@@ -36,6 +49,11 @@ export default function ProjectsPage() {
   const updateGoal = useProjectStore((s) => s.updateGoal);
   const deleteGoal = useProjectStore((s) => s.deleteGoal);
 
+  const notes = useProjectStore((s) => s.notes || []);
+  const addNote = useProjectStore((s) => s.addNote);
+  const updateNote = useProjectStore((s) => s.updateNote);
+  const deleteNote = useProjectStore((s) => s.deleteNote);
+
   const tasks = useTaskStore((s) => s.tasks);
   const addTask = useTaskStore((s) => s.addTask);
 
@@ -43,8 +61,8 @@ export default function ProjectsPage() {
     return projects[0]?.id || '';
   });
 
-  // Pestaña activa dentro del proyecto: 'roadmap' (metas) o 'agenda' (tareas diarias vinculadas)
-  const [activeTab, setActiveTab] = useState<'roadmap' | 'agenda'>('roadmap');
+  // Pestaña activa dentro del proyecto: 'roadmap' (metas), 'agenda' (tareas diarias) o 'notes' (notas y .md)
+  const [activeTab, setActiveTab] = useState<'roadmap' | 'agenda' | 'notes'>('roadmap');
 
   // Modales
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
@@ -54,6 +72,15 @@ export default function ProjectsPage() {
   const [editingGoal, setEditingGoal] = useState<ProjectGoal | null>(null);
 
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+
+  // Ventana de Notas y .md del Proyecto
+  const [notesModalState, setNotesModalState] = useState<{
+    open: boolean;
+    noteId: string | null;
+    startNew: boolean;
+  }>({ open: false, noteId: null, startNew: false });
+  const [isTabDraggingMd, setIsTabDraggingMd] = useState(false);
+  const mdTabInputRef = useRef<HTMLInputElement>(null);
 
   // Formulario proyecto
   const [formProjectName, setFormProjectName] = useState('');
@@ -95,6 +122,73 @@ export default function ProjectsPage() {
     if (!selectedProject) return [];
     return tasks.filter((t) => t.projectId === selectedProject.id);
   }, [tasks, selectedProject]);
+
+  // Notas y documentos .md del proyecto seleccionado (fijadas primero)
+  const projectNotes = useMemo(() => {
+    if (!selectedProject) return [];
+    return notes
+      .filter((n) => n.projectId === selectedProject.id)
+      .sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
+          return a.isPinned ? -1 : 1;
+        }
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      });
+  }, [notes, selectedProject]);
+
+  const handleOpenNotesStudio = (opts?: { noteId?: string | null; startNew?: boolean }) => {
+    setNotesModalState({
+      open: true,
+      noteId: opts?.noteId ?? null,
+      startNew: Boolean(opts?.startNew),
+    });
+  };
+
+  const handleImportMarkdownToTab = async (files: FileList | File[]) => {
+    if (!selectedProject) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    let imported = 0;
+    let lastNote: ProjectNote | null = null;
+
+    for (const file of list) {
+      if (!isSupportedMarkdownFile(file.name)) {
+        showToast(`"${file.name}" no es un archivo .md o .txt compatible`);
+        continue;
+      }
+      if (file.size > MAX_MARKDOWN_FILE_BYTES) {
+        showToast(`"${file.name}" supera el tamaño máximo de 1 MB`);
+        continue;
+      }
+      try {
+        const text = await file.text();
+        lastNote = addNote({
+          projectId: selectedProject.id,
+          title: deriveTitleFromFileName(file.name),
+          content: text,
+          sourceType: 'markdown',
+          fileName: file.name,
+          isPinned: false,
+        });
+        imported++;
+      } catch {
+        showToast(`Error al leer "${file.name}"`);
+      }
+    }
+
+    if (lastNote) {
+      setActiveTab('notes');
+      showToast(
+        imported === 1
+          ? `Archivo "${lastNote.fileName}" guardado en ${selectedProject.name}`
+          : `${imported} archivos .md guardados en ${selectedProject.name}`
+      );
+      if (imported === 1) {
+        handleOpenNotesStudio({ noteId: lastNote.id, startNew: false });
+      }
+    }
+  };
 
   // Métricas del Roadmap del proyecto
   const totalGoals = projectGoals.length;
@@ -312,6 +406,7 @@ export default function ProjectsPage() {
                   const pGoalsDone = pGoals.filter((g) => g.status === 'completed').length;
                   const pProgress = pGoals.length > 0 ? Math.round((pGoalsDone / pGoals.length) * 100) : 0;
                   const pTasks = tasks.filter((t) => t.projectId === proj.id);
+                  const pNotes = notes.filter((n) => n.projectId === proj.id);
                   const isSelected = selectedProject?.id === proj.id;
 
                   return (
@@ -398,9 +493,11 @@ export default function ProjectsPage() {
                           />
                         </div>
 
-                        {/* Indicador de subtareas en agenda */}
+                        {/* Indicador de subtareas y notas */}
                         <div className="pt-1 text-[10px] text-[var(--muted-foreground)] flex items-center justify-between">
-                          <span>{pTasks.length} tareas en agenda</span>
+                          <span>
+                            {pTasks.length} tareas · {pNotes.length} {pNotes.length === 1 ? 'nota' : 'notas'}
+                          </span>
                           <ChevronRight className="h-3 w-3 opacity-50" />
                         </div>
                       </div>
@@ -439,7 +536,22 @@ export default function ProjectsPage() {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenNotesStudio({ startNew: projectNotes.length === 0 })}
+                        className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-default cursor-pointer shadow-2xs"
+                        title="Abrir cuaderno de notas y documentos .md del proyecto"
+                      >
+                        <StickyNote className="h-3.5 w-3.5" />
+                        <span>Añadir Notas</span>
+                        {projectNotes.length > 0 && (
+                          <span className="rounded-md bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-mono">
+                            {projectNotes.length}
+                          </span>
+                        )}
+                      </button>
+
                       <button
                         type="button"
                         onClick={handleOpenCreateGoal}
@@ -511,8 +623,8 @@ export default function ProjectsPage() {
                   </div>
                 </div>
 
-                {/* Switcher de Pestañas: Roadmap Estratégico vs Ejecución Diaria */}
-                <div className="flex items-center gap-2 border-b border-[var(--border)] pb-2">
+                {/* Switcher de Pestañas: Roadmap Estratégico, Ejecución Diaria y Notas / .md */}
+                <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] pb-2">
                   <button
                     type="button"
                     onClick={() => setActiveTab('roadmap')}
@@ -539,6 +651,20 @@ export default function ProjectsPage() {
                   >
                     <Calendar className="h-3.5 w-3.5" />
                     <span>Ejecución en Agenda ({totalAgendaTasks})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('notes')}
+                    className={cn(
+                      'flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-default cursor-pointer',
+                      activeTab === 'notes'
+                        ? 'bg-[var(--foreground)] text-[var(--background)] shadow-xs'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'
+                    )}
+                  >
+                    <StickyNote className="h-3.5 w-3.5" />
+                    <span>Notas y .md ({projectNotes.length})</span>
                   </button>
                 </div>
 
@@ -674,6 +800,195 @@ export default function ProjectsPage() {
                             onEdit={(task) => setEditingTask(task)}
                           />
                         ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* CONTENIDO PESTAÑA 3: NOTAS Y DOCUMENTOS .MD DEL PROYECTO */}
+                {activeTab === 'notes' && (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsTabDraggingMd(true);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setIsTabDraggingMd(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsTabDraggingMd(false);
+                      if (e.dataTransfer.files?.length) {
+                        handleImportMarkdownToTab(e.dataTransfer.files);
+                      }
+                    }}
+                    className={cn(
+                      'space-y-4 rounded-2xl transition-default',
+                      isTabDraggingMd && 'ring-2 ring-[var(--foreground)] ring-offset-4 ring-offset-[var(--background)]'
+                    )}
+                  >
+                    <input
+                      ref={mdTabInputRef}
+                      type="file"
+                      accept=".md,.markdown,.txt"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) {
+                          handleImportMarkdownToTab(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+
+                    {/* Barra superior de acciones rápidas */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-3.5 shadow-2xs">
+                      <div className="space-y-0.5">
+                        <h3 className="text-xs font-semibold text-[var(--foreground)] flex items-center gap-1.5">
+                          <StickyNote className="h-3.5 w-3.5 text-amber-500" />
+                          <span>Notas relevantes y archivos .md</span>
+                        </h3>
+                        <p className="text-[11px] text-[var(--muted-foreground)]">
+                          Guarda apuntes importantes, decisiones o arrastra archivos <code className="font-mono">.md</code> y dales el nombre que quieras.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => mdTabInputRef.current?.click()}
+                          className="flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--accent)] transition-default cursor-pointer"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>Subir .md</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenNotesStudio({ startNew: true })}
+                          className="flex items-center gap-1.5 rounded-xl bg-[var(--foreground)] px-3.5 py-1.5 text-xs font-semibold text-[var(--background)] hover:opacity-90 transition-default cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Añadir Nota</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {projectNotes.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--card)]/30 p-10 text-center space-y-3">
+                        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">
+                          <FileCode2 className="h-6 w-6" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold text-[var(--foreground)]">
+                            Tu cuaderno de &quot;{selectedProject.name}&quot; está vacío
+                          </p>
+                          <p className="text-xs text-[var(--muted-foreground)] max-w-md mx-auto">
+                            Crea una nota para apuntar cosas importantes del proyecto o arrastra aquí cualquier archivo <code className="font-mono">.md</code> para leerlo, editarlo y renombrarlo.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenNotesStudio({ startNew: true })}
+                            className="flex items-center gap-1.5 rounded-xl bg-[var(--foreground)] px-4 py-2 text-xs font-semibold text-[var(--background)] hover:opacity-90 transition-default cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>Escribir primera nota</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => mdTabInputRef.current?.click()}
+                            className="flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] px-4 py-2 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--accent)] transition-default cursor-pointer"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>Importar archivo .md</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        {projectNotes.map((note) => {
+                          const isMd = note.sourceType === 'markdown';
+                          return (
+                            <div
+                              key={note.id}
+                              onClick={() => handleOpenNotesStudio({ noteId: note.id })}
+                              className={cn(
+                                'group rounded-2xl border bg-[var(--card)] p-4 transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 hover:shadow-xs',
+                                note.isPinned
+                                  ? 'border-amber-500/35 bg-amber-500/[0.03] hover:border-amber-500/60'
+                                  : 'border-[var(--border)] hover:border-[var(--muted-foreground)]/40'
+                              )}
+                            >
+                              <div className="space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {isMd ? (
+                                      <FileCode2 className="h-4 w-4 text-blue-500 shrink-0" />
+                                    ) : (
+                                      <FileText className="h-4 w-4 text-[var(--muted-foreground)] shrink-0" />
+                                    )}
+                                    <h4 className="text-sm font-semibold text-[var(--foreground)] truncate">
+                                      {note.title}
+                                    </h4>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {isMd && (
+                                      <span className="rounded-md bg-blue-500/10 border border-blue-500/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-blue-600 dark:text-blue-400">
+                                        .md
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        updateNote(note.id, { isPinned: !note.isPinned });
+                                      }}
+                                      className={cn(
+                                        'p-1 rounded-md transition-default cursor-pointer',
+                                        note.isPinned
+                                          ? 'text-amber-500 hover:bg-amber-500/10'
+                                          : 'opacity-0 group-hover:opacity-100 text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--accent)]'
+                                      )}
+                                      title={note.isPinned ? 'Desfijar nota' : 'Fijar nota importante'}
+                                    >
+                                      <Pin className={cn('h-3.5 w-3.5', note.isPinned && 'fill-current')} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteNote(note.id);
+                                        showToast('Nota eliminada');
+                                      }}
+                                      className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-[var(--muted-foreground)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-default cursor-pointer"
+                                      title="Eliminar nota"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <p className="text-xs text-[var(--muted-foreground)] line-clamp-3 leading-relaxed">
+                                  {getNotePreviewSnippet(note.content, 160)}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]/60 text-[10px] text-[var(--muted-foreground)]">
+                                <span>
+                                  {format(new Date(note.updatedAt), "d 'de' MMM, HH:mm", { locale: es })}
+                                </span>
+                                <span className="flex items-center gap-1 font-medium text-[var(--foreground)]/70 group-hover:text-[var(--foreground)]">
+                                  <span>{note.fileName ? note.fileName : 'Abrir y editar'}</span>
+                                  <ChevronRight className="h-3 w-3" />
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -896,6 +1211,18 @@ export default function ProjectsPage() {
         <TaskForm
           task={editingTask}
           onClose={() => setEditingTask(null)}
+        />
+      )}
+
+      {/* Ventana Estudio: Cuaderno de Notas y Documentos .md del Proyecto */}
+      {notesModalState.open && selectedProject && (
+        <ProjectNotesModal
+          project={selectedProject}
+          initialNoteId={notesModalState.noteId}
+          startWithNewNote={notesModalState.startNew}
+          onClose={() =>
+            setNotesModalState({ open: false, noteId: null, startNew: false })
+          }
         />
       )}
     </div>
